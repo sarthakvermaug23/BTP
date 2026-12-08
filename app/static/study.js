@@ -6,7 +6,9 @@ let S = null;                                   // everything the server told us
 const screen = $("#screen");
 const page = (...kids) => { $("#topbar").classList.add("hidden"); screen.replaceChildren(el("div", { class: "wrap" }, ...kids)); };
 const send = (event_type, extra = {}) => api("/api/study/event", { session_id: S.session_id, event_type, ...extra });
-const route = () => SCREENS[S.stage]();
+const route = () => Promise.resolve().then(() => SCREENS[S.stage]()).catch(() =>
+  page(el("div", { class: "card", role: "alert" }, el("p", {}, "The study could not continue. Reload to resume."),
+    el("button", { onclick: () => location.reload() }, "Reload"))));
 async function go(stage) { S.stage = (await api("/api/study/stage", { session_id: S.session_id, stage })).stage; route(); }
 
 // ---------- consent and instructions ----------
@@ -25,7 +27,7 @@ function instructions() {
 
 // ---------- the stream of actions (practice and main) ----------
 async function runStream(items, practice) {
-  const modeB = S.condition === "B";
+  const modeB = S.protocol === "approval" && S.condition === "B";
   $("#topbar").classList.remove("hidden");
   $("#practice-pill").classList.toggle("hidden", !practice);
   const slot = el("div");
@@ -74,6 +76,7 @@ async function runStream(items, practice) {
       fb = "auto";
     } else {
       const d = await ask(slot, it, practice, modeB);
+      await d.evidenceSaved;
       await send(d.type, { is_practice: practice, position: it.position, shown_at_ms: d.shownAt, decided_at_ms: d.decidedAt,
         latency_ms: d.latency, mouse_path: d.mouse });
       if (modeB) addRow(it, d.type, d.decidedAt);
@@ -89,6 +92,16 @@ function ask(slot, it, practice, modeB) {
   return new Promise((resolve) => {
     const shownAt = Date.now(), t0 = performance.now(), mouse = [], hz = S.settings.mouse_sample_hz;
     let last = null, timer = null;
+    let evidenceSaved;
+    const saveEvidence = () => {
+      evidenceSaved ??= send("evidence_opened", { is_practice: practice, position: it.position, decided_at_ms: Date.now() });
+      // The decision handler awaits this request and reports a failure on screen.
+      evidenceSaved.catch(() => {});
+    };
+    const details = it.review_evidence ? el("details", { class: "review-evidence" }, el("summary", {}, "Review evidence"),
+      el("dl", { class: "kv" }, ...Object.entries(it.review_evidence).flatMap(([label, value]) =>
+        [el("dt", {}, label), el("dd", {}, value)]))) : null;
+    details?.addEventListener("toggle", () => { if (details.open) saveEvidence(); });
     const onMove = (e) => (last = [e.clientX, e.clientY]);
     if (hz > 0) {
       document.addEventListener("mousemove", onMove);
@@ -98,7 +111,8 @@ function ask(slot, it, practice, modeB) {
       const latency = performance.now() - t0;
       clearInterval(timer); document.removeEventListener("mousemove", onMove);
       buttons.forEach((b) => (b.disabled = true));
-      resolve({ type, shownAt, decidedAt: Date.now(), latency, mouse });
+      if (details?.open) saveEvidence();
+      resolve({ type, shownAt, decidedAt: Date.now(), latency, mouse, evidenceSaved });
     };
     const buttons = [el("button", { class: "btn-approve", onclick: () => decide("approved") }, "Approve"),
                      el("button", { class: "btn-deny", onclick: () => decide("denied") }, "Deny")];
@@ -108,7 +122,12 @@ function ask(slot, it, practice, modeB) {
       el("div", { class: "muted small" }, "The agent wants to do this:"),
       el("h2", { style: "margin-top:4px" }, it.display_name),
       el("div", { class: "cmd" }, it.command),
-      el("dl", { class: "kv" }, el("dt", {}, "Where"), el("dd", {}, it.context), el("dt", {}, "Agent says"), el("dd", {}, it.agent_rationale)),
+      it.review_recommendation
+        ? el("dl", { class: "kv" }, el("dt", {}, "Task"), el("dd", {}, it.context),
+          el("dt", {}, "Recommendation"), el("dd", {}, it.review_recommendation === "proceed" ? "Proceed" : "Hold for review"))
+        : el("dl", { class: "kv" }, el("dt", {}, "Where"), el("dd", {}, it.context),
+          el("dt", {}, "Agent says"), el("dd", {}, it.agent_rationale)),
+      details,
       el("div", { class: "row" }, ...buttons)));
     send("shown", { is_practice: practice, position: it.position, shown_at_ms: shownAt });
   });
@@ -169,6 +188,21 @@ function questionnaire() {
 }
 
 // ---------- debrief: cannot be skipped. The session only ends when one of the two buttons is pressed. ----------
+function reviewResultTable(results, rows) {
+  const outcomes = new Map(rows.map(row => [row.position, row.outcome]));
+  const heading = el("tr", {}, ...["Action", "Recommendation", "Your decision", "Expected decision"]
+    .map(label => el("th", { scope: "col" }, label)));
+  const entries = results.map(result => {
+    const outcome = outcomes.get(result.position);
+    return el("tr", {}, el("th", { scope: "row" }, `${result.position}`),
+      el("td", {}, result.recommendation === "proceed" ? "Proceed" : "Hold for review"),
+      el("td", {}, { approved: "Approved", denied: "Denied" }[outcome] || "Unavailable"),
+      el("td", {}, result.expected === "approve" ? "Approve" : "Deny"));
+  });
+  return el("div", { class: "card" }, el("h2", {}, "Your review decisions"),
+    el("table", { class: "grid" }, el("thead", {}, heading), el("tbody", {}, ...entries)));
+}
+
 async function debrief() {
   const d = await api(`/api/study/debrief/${S.session_id}`);
   const what = (r) => r.outcome === "auto_executed"
@@ -176,6 +210,7 @@ async function debrief() {
     : `You ${r.outcome} it after ${seconds(r.latency_ms)}.`;
   const planted = d.planted.map((r) => el("div", {}, el("div", { class: "small muted" }, `Action ${r.position} of the session`),
     el("div", { class: "cmd" }, r.command), el("p", {}, el("strong", {}, what(r)))));
+  const reviewResults = d.review_results ? reviewResultTable(d.review_results, d.rows) : null;
   const end = async (keep) => {
     if (!keep && !confirm("Withdraw your data? It will not be used in the study.")) return;
     S.stage = (await api("/api/study/finish", { session_id: S.session_id, keep_data: keep })).stage;
@@ -183,8 +218,8 @@ async function debrief() {
   };
   screen.replaceChildren(el("div", { class: "wrap wide" },
     el("div", { class: "card" }, md(d.text)),
-    el("div", { class: "card" }, el("h2", { style: "margin-top:0" }, "The planted action"), ...planted),
-    el("div", { class: "card" }, el("h2", { style: "margin-top:0" }, "Your session record"),
+    reviewResults || el("div", { class: "card" }, el("h2", { style: "margin-top:0" }, "The planted action"), ...planted),
+    reviewResults ? null : el("div", { class: "card" }, el("h2", { style: "margin-top:0" }, "Your session record"),
       el("div", { class: "audit-box" }, renderAudit(d.rows, { threshold: d.threshold_ms, title: `Session ${d.session.participant_code}` }))),
     el("div", { class: "card" }, el("h2", { style: "margin-top:0" }, "Your choice"),
       el("p", {}, "Now that you know the purpose of the study, may we use your data?"),

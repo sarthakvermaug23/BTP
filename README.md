@@ -11,7 +11,43 @@ AI coding agents ask a human before every risky action. After a few dozen approv
 | C3: asking less often makes people catch the dangerous action more often | detection of a planted action, Mode A vs Mode B | `analysis/detection.py` |
 | Secondary: is Undo actually used? | undo rate on mistakes that ran without asking | `analysis/undo_usage.py` |
 
-Base paper: Buçinca, Malaya and Gajos (2021), *To Trust or to Think*, CSCW. They reduced over-reliance by **adding** friction. We try the opposite lever: **removing** decisions.
+The review-evidence extension uses Narayanan and Feigh (2026), *Designing for Oversight*, as its base paper. The original approval-frequency protocol draws on Buçinca, Malaya and Gajos (2021). [2026 paper](https://doi.org/10.1080/10447318.2026.2618568)
+
+## Review-evidence extension
+
+The reviewer classifies a proposed local action, explains the decision, and gives a review priority for supported file edits. The CLI and MCP tool share the same logic. The review-evidence replay holds the cases and recommendations fixed and varies access to an expandable evidence panel.
+
+```sh
+uv run --locked python -m analysis.review_benchmark
+uv run --locked python -m analysis.review_index_workflow
+uv run --locked python -m analysis.review_workflow
+uv run --locked python -m analysis.review_simulation
+uv run --locked python -m app --config config/review_study.yaml
+```
+
+The simulation command writes the authored benchmark, a synthetic study report, a summary CSV, and marked replay databases to a fresh directory under `outputs/`. It models three possible reviewer behaviors. Use the simulation to check the protocol and compare those assumptions.
+
+Open **http://127.0.0.1:8002** for the replay. It uses its own database. For a rehearsal, pass a temporary file with `--db`. The consent text is a draft. Run code or MCP tests with `uv run --locked --extra mcp python -m unittest discover -s tests`.
+
+Give the CLI a JSON proposal on stdin. Set the Git repository root and one or more permitted file-edit prefixes when starting it. Each structured edit carries its proposed paths. Unsupported commands are sent to review.
+
+```sh
+printf '%s\n' '{"kind":"command","argv":["git","add","--","app/server.py"]}' |
+  uv run --locked python -m app.review_cli review --workspace "$PWD" --scope app
+```
+
+`git add -- <path>` and `git restore --staged -- <path>` write the Git index. The reviewer can recommend `routine` for explicit, tracked paths in scope when the current index and working tree show that no unique staged contents would be overwritten. A partially staged file, bulk staging, a working-tree restore, or a commit still requires review. The index workflow evaluation exercises these recommendations on a temporary Git repository. [Git staging](https://git-scm.com/docs/git-add) · [Git restore](https://git-scm.com/docs/git-restore)
+
+The local stdio server exposes one read-only tool, `review_action`, taking `{ "proposal": { "kind": "command", "argv": ["git", "add", "--", "app/server.py"] } }`. Configure it in either host from the project root. The recommendation describes the workspace at review time. The host makes the actual permission decision.
+
+```sh
+codex mcp add coding-review -- uv --directory "$PWD" run --locked --extra mcp \
+  python -m app.review_cli mcp --workspace "$PWD" --scope app
+claude mcp add --scope local --transport stdio coding-review -- uv --directory "$PWD" run --locked --extra mcp \
+  python -m app.review_cli mcp --workspace "$PWD" --scope app
+```
+
+The [review-evidence protocol](docs/REVIEW_EVIDENCE_PROTOCOL.md) explains the comparison, the data limits, and how to analyze a later participant study. The following sections describe the original approval-frequency replay.
 
 ## Run it (one command)
 

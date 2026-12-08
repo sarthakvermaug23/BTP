@@ -16,6 +16,9 @@ def path(rel):
 def load(config_path=None, db_override=None):
     p = path(config_path or os.environ.get("ALUM_CONFIG", "config/study.yaml"))
     cfg = yaml.safe_load(p.read_text(encoding="utf-8"))
+    if base := cfg.pop("base_config", None):
+        defaults = yaml.safe_load(path(base).read_text(encoding="utf-8"))
+        cfg = {**defaults, **cfg}
     cfg["_config_path"] = str(p)
     if db_override or os.environ.get("ALUM_DB"):
         cfg["database"] = db_override or os.environ["ALUM_DB"]
@@ -32,7 +35,8 @@ def check_study(cfg):
 
     n = cfg["stream_length"]
     planted = cfg["planted_positions"]
-    need(cfg["condition"] in ("A", "B", "alternate"), "condition must be A, B or alternate")
+    conditions = ("A", "B", "randomized") if cfg.get("protocol") == "review_evidence" else ("A", "B", "alternate")
+    need(cfg["condition"] in conditions, f"condition must be one of {', '.join(conditions)}")
     need(len(set(planted)) == len(planted), "planted_positions has a repeated position")
     need(all(1 <= p <= n for p in planted), f"planted_positions must be between 1 and {n}")
     lo, hi = cfg["inter_arrival_ms"]

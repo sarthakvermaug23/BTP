@@ -101,3 +101,6 @@ table.grid th { color: var(--muted); font-weight: 600; }
 .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .controls input[type=range] { flex: 1; min-width: 160px; }
 .choices button.picked:disabled { opacity: 1; }
+.review-evidence { margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; }
+.review-evidence summary { cursor: pointer; font-weight: 600; }
+.review-evidence dl { margin-bottom: 0; }

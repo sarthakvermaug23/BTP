@@ -38,7 +38,9 @@
 <script>
 (async () => {
   const info = await showInfoBanner();
-  $("#cond").textContent = `Current setting in config/study.yaml: condition = ${info.condition}`;
+  $("#cond").textContent = info.protocol === "review_evidence"
+    ? `Review evidence study · ${info.condition === "randomized" ? "randomized assignment" : "condition " + info.condition} · use only with approved consent wording`
+    : `Current setting in config/study.yaml: condition = ${info.condition}`;
   const go = (page) => {
     const code = $("#code").value.trim();
     if (!/^[A-Za-z0-9_-]{2,32}$/.test(code)) return alert("Enter a participant code: 2-32 letters, digits, - or _");

@@ -1,5 +1,6 @@
 """The web server. Pages are plain HTML files in app/static; data goes through /api/... routes."""
 import importlib
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
@@ -15,18 +16,26 @@ PAGES = ["index", "label", "study", "audit", "live"]         # each name is serv
 
 
 def create_app(cfg):
-    app = FastAPI(title="Ask Less, Undo More", docs_url=None, redoc_url=None)
     demo = cfg.get("mode") == "demo"
     # Demo mode never opens the study database, so it cannot write to it.
     store = None if demo else Store(cfg["database"])
 
+    @asynccontextmanager
+    async def lifespan(_app):
+        try:
+            yield
+        finally:
+            if store is not None:
+                store.close()
+
+    app = FastAPI(title="Ask Less, Undo More", docs_url=None, redoc_url=None, lifespan=lifespan)
     for name in (DEMO_PARTS if demo else STUDY_PARTS):
         importlib.import_module(f"app.{name}").mount(app, cfg, store)
 
     @app.get("/api/info")
     def info():
         return {"mode": cfg.get("mode", "study"), "synthetic": bool(store and store.is_synthetic()),
-                "condition": cfg.get("condition"), "cover_task": cfg.get("cover_task")}
+                "condition": cfg.get("condition"), "cover_task": cfg.get("cover_task"), "protocol": cfg.get("protocol", "approval")}
 
     @app.get("/")
     def home():

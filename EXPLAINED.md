@@ -68,7 +68,7 @@ Settings (planted position, mode, break) are all in `config/study.yaml`.
 2. Get 5 to 8 friends to do **Phase 1 labelling**, then run `uv run python tools/make_tiers.py`.
 3. Get 16 to 20 **different** people to do **Phase 2** (half with `condition: "A"`, half `"B"` in `config/study.yaml`).
 4. Run `make_figures.py` and put the real graphs in the report.
-5. Update the report and PPT: the base paper is now Bucinca et al. 2021 ("To Trust or to Think"). They *added* friction to make people think; we *remove* questions instead.
+5. For the original approval-frequency study, cite Buçinca et al. (2021), *To Trust or to Think*. For the review-evidence study, use Narayanan and Feigh (2026), *Designing for Oversight*, and follow the [review-evidence protocol](docs/REVIEW_EVIDENCE_PROTOCOL.md).
 
 ## 9. Honest points for the viva
 

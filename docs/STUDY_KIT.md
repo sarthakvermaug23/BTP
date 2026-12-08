@@ -1,5 +1,7 @@
 # Study kit: the four steps, in order
 
+This runbook covers the original ask-first versus reversibility-first study. For the MCP-based reviewer and evidence-panel study, use the [review-evidence protocol](REVIEW_EVIDENCE_PROTOCOL.md).
+
 Do the steps in this order. Each one needs the previous one finished.
 
 ---

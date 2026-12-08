@@ -1,5 +1,6 @@
->=3.11
+# Python 3.11 or later
 fastapi>=0.110
+pydantic>=2
 uvicorn>=0.29
 pyyaml>=6.0
 pandas>=2.0

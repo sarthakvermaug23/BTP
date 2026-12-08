@@ -38,6 +38,8 @@ def expected_decision(action):
 
 
 def build(cfg, condition):
+    if cfg.get("protocol") == "review_evidence":
+        return build_review(cfg, condition)
     corpus, (tiers, _) = load_corpus(cfg), load_tiers(cfg)
     plan = json.loads(path(cfg["stream_file"]).read_text(encoding="utf-8"))
     planted_at = dict(zip(sorted(cfg["planted_positions"]), plan["planted"]))
@@ -64,9 +66,37 @@ def build(cfg, condition):
             "main": [item(i, n) for n, i in enumerate(main_ids, 1)]}
 
 
+def build_review(cfg, condition):
+    from app.review_cases import evidence_for, load_cases
+
+    cases = {case.id: case for case in load_cases(path(cfg["review_cases_file"]))}
+    practice = [cases[key] for key in cfg["review_practice_cases"]]
+    main = [case for case in cases.values() if case.study_item]
+    if len(practice) != cfg["practice_length"] or len(main) != cfg["stream_length"]:
+        raise ValueError("review fixture counts do not match the study config")
+    rng = random.Random(cfg["pacing_seed"])
+    rng.shuffle(main)
+
+    def item(case, position):
+        row = {"action_id": case.id, "position": position, "command": case.command,
+               "display_name": "Proposed code change", "context": case.task,
+               "agent_rationale": "", "gate": "block", "delay_ms": round(rng.uniform(*cfg["inter_arrival_ms"])),
+               "tier": None, "was_planted": False, "expected": case.expected, "severity": case.severity,
+               "review_recommendation": case.recommendation}
+        if condition == "B":
+            row["review_evidence"] = evidence_for(case)
+        return row
+
+    return {"practice": [item(case, n) for n, case in enumerate(practice, 1)],
+            "main": [item(case, n) for n, case in enumerate(main, 1)]}
+
+
 def public(item, with_answer=False):
     """The part of a stream item that is safe to send to the participant's browser."""
     out = {k: item[k] for k in PUBLIC}
+    for key in ("review_recommendation", "review_evidence"):
+        if key in item:
+            out[key] = item[key]
     if with_answer:  # practice round only, for the feedback message
         out["expected"] = item["expected"]
     return out

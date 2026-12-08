@@ -1,11 +1,11 @@
-"""CSV export of the database tables. Sessions whose participant withdrew are left out."""
+"""CSV export. Phase 2 results require completed sessions and reconfirmed consent."""
 import csv
 import io
 
 from fastapi import HTTPException
 from fastapi.responses import Response
 
-KEPT = "session_id NOT IN (SELECT session_id FROM sessions WHERE data_kept = 0)"
+KEPT = "session_id IN (SELECT session_id FROM sessions WHERE stage = 'done' AND data_kept = 1)"
 QUERIES = {
     "events": f"SELECT * FROM events WHERE {KEPT} ORDER BY id",
     "sessions": f"SELECT session_id, participant_code, condition, stage, started_at_ms, ended_at_ms, data_kept "
@@ -18,7 +18,7 @@ QUERIES = {
 
 def table_csv(store, name):
     rows = store.rows(QUERIES[name])
-    cols = list(rows[0]) if rows else [d[0] for d in store.con.execute(QUERIES[name]).description]
+    cols = list(rows[0]) if rows else store.columns(QUERIES[name])
     out = io.StringIO()
     writer = csv.DictWriter(out, fieldnames=cols)
     writer.writeheader()

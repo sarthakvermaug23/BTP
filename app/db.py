@@ -6,6 +6,7 @@ so a logged click cannot be changed afterwards.
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 
 from app.config import path
 
@@ -60,17 +61,34 @@ class Store:
         self.con.execute("PRAGMA journal_mode=WAL")   # survives a crash mid-write
         self.con.execute("PRAGMA synchronous=FULL")   # every commit is flushed to disk
         self.con.executescript(SCHEMA)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+
+    @contextmanager
+    def transaction(self):
+        with self.lock:
+            if self.con.in_transaction:
+                yield
+            else:
+                with self.con:
+                    self.con.execute("BEGIN IMMEDIATE")
+                    yield
 
     def write(self, sql, args=()):
-        with self.lock:
+        with self.transaction():
             cur = self.con.execute(sql, args)
-            self.con.commit()
             return cur.lastrowid
 
     def rows(self, sql, args=()):
         with self.lock:
             return [dict(r) for r in self.con.execute(sql, args).fetchall()]
+
+    def columns(self, sql):
+        with self.lock:
+            return [item[0] for item in self.con.execute(sql).description]
+
+    def close(self):
+        with self.lock:
+            self.con.close()
 
     def one(self, sql, args=()):
         found = self.rows(sql, args)

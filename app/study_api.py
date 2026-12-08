@@ -60,12 +60,13 @@ def mount(app, cfg, store):
     def start(body: Start):
         if not CODE.match(body.code):
             raise HTTPException(400, "bad participant code")
-        s = core.start_or_resume(store, cfg, body.code)
+        s = guarded(core.start_or_resume, store, cfg, body.code)
         scfg = json.loads(s["config_json"])  # the settings saved when this session was created
         history = store.rows("SELECT event_type, stream_position AS position, shown_at_ms, decided_at_ms FROM events"
                              " WHERE session_id = ? AND is_practice = 0 AND event_type IN"
                              " ('approved','denied','auto_executed','undo_clicked') ORDER BY id", (s["session_id"],))
         return {"session_id": s["session_id"], "condition": s["condition"], "stage": s["stage"],
+                "protocol": scfg.get("protocol", "approval"),
                 "next_pos": s["next_pos"], "practice_pos": s["practice_pos"], "break_done": bool(s["break_done"]),
                 "practice": [public(i, with_answer=True) for i in s["stream"]["practice"]],
                 "main": [public(i) for i in s["stream"]["main"]], "history": history,
@@ -77,8 +78,8 @@ def mount(app, cfg, store):
     @app.post("/api/study/event")
     def event(e: Event):
         s = session_or_404(e.session_id)
-        if s["stage"] not in ("practice", "main"):
-            raise HTTPException(409, "no actions are running at this stage")
+        if e.event_type not in core.CLIENT_EVENTS:
+            raise HTTPException(400, "unknown client event")
         return guarded(core.record, store, s, e.event_type, e.is_practice, e.position, e.shown_at_ms, e.decided_at_ms,
                        e.latency_ms, e.undo_latency_ms, e.mouse_path)
 
@@ -103,9 +104,13 @@ def mount(app, cfg, store):
             raise HTTPException(409, "the debrief is shown after the questionnaire")
         scfg = json.loads(s["config_json"])
         rows = audit.rows_for(store, session_id)
-        return {"text": path(scfg["debrief_file"]).read_text(encoding="utf-8"), "rows": rows,
-                "planted": [r for r in rows if r["was_planted"]], "threshold_ms": scfg["low_latency_threshold_ms"],
-                "session": {"participant_code": s["participant_code"], "condition": s["condition"]}}
+        output = {"text": path(scfg["debrief_file"]).read_text(encoding="utf-8"), "rows": rows,
+                  "planted": [r for r in rows if r["was_planted"]], "threshold_ms": scfg["low_latency_threshold_ms"],
+                  "session": {"participant_code": s["participant_code"], "condition": s["condition"]}}
+        if scfg.get("protocol") == "review_evidence":
+            output["review_results"] = [{"position": item["position"], "expected": item["expected"],
+                                         "recommendation": item["review_recommendation"]} for item in s["stream"]["main"]]
+        return output
 
     @app.post("/api/study/finish")
     def finish(body: Ack):
