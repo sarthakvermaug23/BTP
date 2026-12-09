@@ -65,7 +65,7 @@ class Session:
         if decision == "approve":
             if self.mode == "reversibility-first":
                 result["snapshot_id"] = snapshot(self.ws, review_id)
-            self.ws.remember_created(proposal)
+            self.ws.remember_executed(proposal)
         self.log.write(decision, review_id=review_id, note=note[:500], snapshot_id=result["snapshot_id"],
                        recommendation=verdict.recommendation)
         return result

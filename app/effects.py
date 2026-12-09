@@ -239,6 +239,11 @@ def program_op(program: str, args: list[str], raw: str) -> Op:
         return Op("write", "tee", writes=[Write(path, how) for path in operands(args)])
     if program == "truncate":
         return Op("write", "truncate", writes=[Write(path, "overwrite") for path in operands(args, {"-s", "-r"})])
+    if program == "xargs":  # xargs PROGRAM: fine when the program only reads (its files come from stdin)
+        inner = operands(args, {"-n", "-I", "-L", "-P", "-d", "-s", "-E", "-a"})
+        if inner and inner[0].rsplit("/", 1)[-1] in READERS | SEARCHERS:
+            return Op("read", f"xargs {inner[0]}")
+        return Op("defer", "xargs", reason="xargs runs a program on arguments known only at run time")
     if program in EXECUTORS:
         if program in {"python", "python3"} and args in (["--version"], ["-V"]):
             return Op("noop", program)
@@ -262,9 +267,13 @@ def search_op(program: str, args: list[str]) -> Op:
 
 def find_op(args: list[str]) -> Op:
     """find PATHS EXPRESSION. Deleting or executing expressions are not interpreted."""
-    if any(a in {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
-           for a in args):
-        return Op("defer", "find", reason="find that deletes or runs commands")
+    if any(a in {"-delete", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"} for a in args):
+        return Op("defer", "find", reason="find that deletes or writes files")
+    for i, a in enumerate(args):  # -exec is fine when the program it runs only reads
+        if a in {"-exec", "-execdir"}:
+            program = args[i + 1].rsplit("/", 1)[-1] if i + 1 < len(args) else ""
+            if program not in READERS | SEARCHERS:
+                return Op("defer", "find", reason="find that runs a program")
     paths = []
     for arg in args:
         if arg.startswith("-") or arg in {"(", ")", "!", ","}:

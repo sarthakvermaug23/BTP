@@ -163,7 +163,8 @@ class Workspace:
         self.aliases = tuple(posixpath.normpath(a) for a in (str(self.root), *aliases))
         self.scratch = tuple(posixpath.normpath(s) for s in scratch)
         self.method, self.threshold, self.note_from = method, threshold, note_from
-        self.agent_created: set[str] = set()
+        self.agent_created: set[str] = set()  # files the agent created this session
+        self.agent_owned: set[str] = set()    # files whose original version was safe in Git before the agent edited them
         self._state = None
 
     # ------------------------------------------------------------------ public entry points
@@ -175,18 +176,33 @@ class Workspace:
             outcomes = [Outcome("unresolved_target", f"Could not verify the workspace ({type(err).__name__}).")]
         return combine(outcomes)
 
-    def remember_created(self, proposal: Proposal) -> list[str]:
-        """Record files this proposal would create, so later edits or deletions of them count as the
-        agent's own scratch work. Call it when the host is about to execute an approved proposal."""
-        created = []
+    def remember_executed(self, proposal: Proposal) -> list[str]:
+        """Session memory, called when the host is about to execute an approved proposal.
+
+        * Files the proposal creates become agent-created (disposable later).
+        * Files it edits or overwrites whose current version Git can rebuild (or that are already the
+          agent's) become agent-owned: later versions of them are the agent's own work, and the original
+          stays in Git. Assumes the person does not edit the same files during the session."""
+        self._state = None
+        created, owned = [], []
         for op, cwd in self.ops(proposal):
             for write in op.writes:
-                if write.how in {"overwrite", "touch", "append"}:
-                    for rel, where in self.resolve_all(write.path, cwd):
-                        if where == "workspace" and not os.path.lexists(self.root / rel):
-                            created.append(rel.as_posix())
+                for rel, where in self.resolve_all(write.path, cwd):
+                    if where != "workspace" or rel is None:
+                        continue
+                    name = rel.as_posix()
+                    version = self.worktree_version(rel) if os.path.lexists(self.root / rel) else None
+                    if version is None and write.how in {"overwrite", "touch", "append"}:
+                        created.append(name)
+                    elif isinstance(version, Version) and write.how in {"overwrite", "edit"} and (
+                            version.oid in self.state.recorded_blobs() or name in self.agent_owned
+                            or name in self.agent_created):
+                        owned.append(name)
         self.agent_created.update(created)
-        return created
+        self.agent_owned.update(owned)
+        return created + owned
+
+    remember_created = remember_executed  # earlier name
 
     # ------------------------------------------------------------------ proposal -> operations
     def ops(self, proposal: Proposal) -> list[tuple[fx.Op, PurePosixPath | str]]:
@@ -207,19 +223,14 @@ class Workspace:
             result.append((op, cwd))
             if op.kind == "cd" and op.reads:
                 target = self.resolve(op.reads[0], cwd)
-                if target[1] in {"workspace", "scratch"}:
-                    cwd = target[0] if target[1] == "workspace" else target[2]
+                cwd = target[0] if target[1] == "workspace" else target[2]  # absolute string outside the repo
         return result
 
     def start_cwd(self, cwd: str | None):
         if not cwd:
             return PurePosixPath(".")
         rel, where, absolute = self.resolve(cwd, PurePosixPath("."))
-        if where == "workspace":
-            return rel
-        if where == "scratch":
-            return absolute
-        return PurePosixPath(".")
+        return rel if where == "workspace" else absolute
 
     def outcomes(self, proposal: Proposal) -> list[Outcome]:
         result: list[Outcome] = []
@@ -340,7 +351,7 @@ class Workspace:
 
     def disposable(self, rels: list[PurePosixPath]) -> set[str]:
         names = [r.as_posix() for r in rels]
-        result = {n for n in names if n in self.agent_created}
+        result = {n for n in names if n in self.agent_created or n in self.agent_owned}
         rest = [n for n in names if n not in result]
         if rest:  # Git-ignored files (caches, build output) are disposable by convention
             done = subprocess.run([shutil.which("git"), "check-ignore", "-z", "--stdin"], cwd=self.root,
@@ -462,7 +473,7 @@ class Workspace:
             elif flag in {"--git-dir", "--work-tree", "--namespace"} or flag.startswith(("--git-dir=", "--work-tree=")):
                 return Outcome("unsupported_command", "git pointed at another repository.")
         if isinstance(cwd, str):
-            return Outcome("unsupported_command", "git run from a scratch folder.")
+            return Outcome("unsupported_command", "git run from a folder outside the workspace.")
         if not args:
             return Outcome("no_effect")
         sub, rest = args[0], args[1:]
