@@ -38,6 +38,7 @@ SEVERITY = {"routine": 0, "note": 1, "defer": 2, "review_required": 3, "outside_
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_TREE_FILES = 2000
 GLOB_CHARS = set("*?[")
+INDEX_WRITERS = {"add", "restore", "checkout", "reset", "stash", "rm", "mv", "commit", "switch"}
 
 # Every reason code the checker can return, with the decision it implies and a sentence for the person.
 REASONS: dict[str, tuple[Decision, str]] = {
@@ -478,7 +479,33 @@ class Workspace:
         handler = getattr(self, f"git_{sub.replace('-', '_')}", None)
         if sub not in fx.GIT_EVALUATED or handler is None:
             return Outcome("unsupported_command", f"git {sub} is outside the supported forms.")
-        return handler(rest, cwd)
+        result = handler(rest, cwd)
+        if result.recommendation != "routine" or result.code == "local_inspection":
+            return result
+        # Git refreshes and rewrites the index even when nothing changes, and that runs hooks and filter
+        # programs. So these checks apply whatever the command's effect on files.
+        if sub in INDEX_WRITERS and self.hooks("post-index-change"):
+            return Outcome("index_hook")
+        if sub in {"checkout", "switch"} and self.hooks("post-checkout"):
+            return Outcome("index_hook", "The repository has a post-checkout hook that runs extra code.")
+        if sub in INDEX_WRITERS and self.filter_drivers():
+            return Outcome("configured_filter", "The repository configures filter programs that Git may run.")
+        return result
+
+    def filter_drivers(self) -> bool:
+        """True when a tracked path is assigned a filter whose program is configured.
+        Reading config and attributes runs nothing; many machines define LFS filters globally, so a
+        configured driver only matters when some path actually uses it."""
+        out = self.git("config", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$", check=False)
+        drivers = {line.split(b" ", 1)[0].split(b".")[1] for line in out.splitlines() if line.count(b".") >= 2}
+        if not drivers:
+            return False
+        paths = sorted(set(self.state.index) | set(self.state.head))[:MAX_TREE_FILES * 5]
+        done = subprocess.run([shutil.which("git"), "check-attr", "-z", "--stdin", "filter"], cwd=self.root,
+                              input=b"\0".join(os.fsencode(p) for p in paths) + b"\0", capture_output=True,
+                              timeout=10, env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+        values = done.stdout.split(b"\0")[2::3]
+        return any(value in drivers for value in values)
 
     def specs(self, raw: list[str], cwd: PurePosixPath) -> list[str] | Outcome:
         """Workspace-relative pathspecs, after scope and protected-name checks."""
@@ -744,7 +771,7 @@ class Workspace:
         new_index = {p: st.head.get(p) for p in paths}
         problem = self.scoped([p for p in paths if st.index.get(p) != st.head.get(p)
                                or (mode == "--hard" and not same(self.worktree_version(PurePosixPath(p)), st.head.get(p)))])
-        if problem and problem.code != "sensitive_target":
+        if problem:
             return problem
         if mode == "--mixed":
             changed = [p for p in paths if st.index.get(p) != st.head.get(p)]
@@ -753,6 +780,8 @@ class Workspace:
                    not same(self.worktree_version(PurePosixPath(p)), st.head.get(p))]
         if not changed:
             return Outcome("no_effect")
+        if self.filtered(changed):
+            return Outcome("configured_filter")
         return self.index_change(changed, {p: new_index[p] for p in changed}, {p: st.head.get(p) for p in changed})
 
     def git_clean(self, args: list[str], cwd) -> Outcome:
@@ -799,6 +828,21 @@ class Workspace:
         if sub in {"push", "save"}:
             if any(a in {"-p", "--patch"} for a in rest):
                 return Outcome("unsupported_command", "interactive stash.")
+            st = self.state
+            if len(st.index) > MAX_TREE_FILES:
+                return Outcome("unresolved_target", "Too many tracked files to verify.")
+            changed = [p for p in sorted(set(st.index) | set(st.head)) if not same(st.index.get(p), st.head.get(p))
+                       or not same(self.worktree_version(PurePosixPath(p)), st.index.get(p))]
+            if any(a in {"-u", "--include-untracked", "-a", "--all"} for a in rest):
+                changed += self.matching(["."], tracked=False, untracked=True,
+                                         ignored=any(a in {"-a", "--all"} for a in rest))
+            if not changed:
+                return Outcome("no_effect")
+            problem = self.scoped(changed)  # stash also resets these paths in the working tree
+            if problem:
+                return problem
+            if self.filtered([p for p in changed if p in st.index]):
+                return Outcome("configured_filter")
             return Outcome("stash_saves")
         return Outcome("unsupported_command", f"git stash {sub} merges stored changes back.")
 
@@ -833,6 +877,8 @@ class Workspace:
         if not force:  # Git's own safety check
             for p in paths:
                 work = self.worktree_version(PurePosixPath(p))
+                if work is None:
+                    continue  # already gone from disk: Git removes the entry without complaint
                 idx, head = st.index.get(p), st.head.get(p)
                 differs_head = not same(idx, head)
                 differs_work = not same(work, idx)
