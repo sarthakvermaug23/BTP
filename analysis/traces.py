@@ -40,6 +40,8 @@ LOCAL = ROOT / "data" / "sources" / "local_session.jsonl"
 
 FAMILIES = ("inspection", "search", "edit", "scripts", "install", "git", "cleanup", "navigation",
             "submission", "bookkeeping", "process_input", "other", "unparsed")
+PIPE_FILTERS = {"head", "tail", "sort", "uniq", "wc", "cut", "tr", "less", "more", "column", "nl", "tee", "grep",
+                "awk", "sed", "jq", "xargs"}
 PRECEDENCE = ("cleanup", "git", "edit", "install", "scripts", "search", "inspection", "navigation", "other")
 
 
@@ -159,8 +161,13 @@ def classify(call: dict) -> dict:
         fams = [op_family(op) for op in ops]
         families.update(f if f != "git_inspect" else "git" for f in fams if f != "noop")
         items.append((words, fams))
-    # primary = last effective command; pipeline producers are approximated by the first op of the command
-    effective = [fams for words, fams in items if fams and not set(fams) <= {"navigation", "noop"}]
+    # primary = last effective command. The parser does not keep pipeline structure, so trailing stdin
+    # filters (`| head`, `| sort`, `| wc -l` ...) are skipped: the producer before them decides.
+    effective = [(words, fams) for words, fams in items if fams and not set(fams) <= {"navigation", "noop"}]
+    while len(effective) > 1 and effective[-1][0] and effective[-1][0][0].rsplit("/", 1)[-1] in PIPE_FILTERS \
+            and set(effective[-1][1]) <= {"inspection", "search"}:
+        effective.pop()
+    effective = [fams for _, fams in effective]
     if not effective:
         primary = "navigation" if "navigation" in families else "other"
     else:
