@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 ROOT = Path(__file__).resolve().parent.parent  # the repository folder
-from app.review import ReviewFacts, assess
+from app.review_v3 import ReviewFacts, assess
 
 CASE_FILE = ROOT / "data" / "review_cases.json"
 

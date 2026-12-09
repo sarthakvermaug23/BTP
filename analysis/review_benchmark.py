@@ -5,7 +5,7 @@ import hashlib
 import sys
 from dataclasses import dataclass, replace
 
-from app.review import assess
+from app.review_v3 import assess
 from app.review_cases import Case, load_cases
 from baselines.historical_classifier import classify
 
